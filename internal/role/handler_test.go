@@ -26,8 +26,8 @@ func newHandlerTestEnforcer(t *testing.T) *casbin.Enforcer {
 	return e
 }
 
-func newTestRouter(q Querier, e *casbin.Enforcer) chi.Router {
-	svc := NewService(q, e)
+func newTestRouter(q *fakeQuerier, e *casbin.Enforcer) chi.Router {
+	svc := newTestRoleService(q, e)
 	h := NewHandler(svc)
 
 	r := chi.NewRouter()

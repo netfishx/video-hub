@@ -8,6 +8,7 @@ import (
 
 	"github.com/casbin/casbin/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ethanwang/video-hub/internal/db"
 	"github.com/ethanwang/video-hub/pkg/errcode"
@@ -31,13 +32,22 @@ type Querier interface {
 
 // Service handles role management business logic.
 type Service struct {
-	q Querier
-	e *casbin.Enforcer
+	q      Querier
+	withTx func(ctx context.Context, fn func(Querier) error) error
+	e      *casbin.Enforcer
 }
 
 // NewService creates a new role Service.
-func NewService(q Querier, e *casbin.Enforcer) *Service {
-	return &Service{q: q, e: e}
+func NewService(q Querier, pool *pgxpool.Pool, e *casbin.Enforcer) *Service {
+	return &Service{
+		q: q,
+		withTx: func(ctx context.Context, fn func(Querier) error) error {
+			return db.ExecTx(ctx, pool, func(q *db.Queries) error {
+				return fn(q)
+			})
+		},
+		e: e,
+	}
 }
 
 // List returns all roles with their menu IDs.
@@ -94,17 +104,20 @@ func (s *Service) Create(ctx context.Context, req CreateRoleRequest) (*Response,
 		return nil, err
 	}
 
-	r, err := s.q.CreateRole(ctx, db.CreateRoleParams{
-		Name:   req.Name,
-		Code:   req.Code,
-		Sort:   req.Sort,
-		Status: req.Status,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	if err := s.bindMenus(ctx, r.ID, req.MenuIDs); err != nil {
+	var r db.SysRole
+	if err := s.withTx(ctx, func(q Querier) error {
+		var txErr error
+		r, txErr = q.CreateRole(ctx, db.CreateRoleParams{
+			Name:   req.Name,
+			Code:   req.Code,
+			Sort:   req.Sort,
+			Status: req.Status,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		return bindMenus(ctx, q, r.ID, req.MenuIDs)
+	}); err != nil {
 		return nil, err
 	}
 
@@ -126,21 +139,21 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateRoleRequest) e
 		return err
 	}
 
-	if err := s.q.UpdateRole(ctx, db.UpdateRoleParams{
-		ID:     id,
-		Name:   req.Name,
-		Code:   req.Code,
-		Sort:   req.Sort,
-		Status: req.Status,
+	if err := s.withTx(ctx, func(q Querier) error {
+		if err := q.UpdateRole(ctx, db.UpdateRoleParams{
+			ID:     id,
+			Name:   req.Name,
+			Code:   req.Code,
+			Sort:   req.Sort,
+			Status: req.Status,
+		}); err != nil {
+			return err
+		}
+		if err := q.DeleteRoleMenus(ctx, id); err != nil {
+			return err
+		}
+		return bindMenus(ctx, q, id, req.MenuIDs)
 	}); err != nil {
-		return err
-	}
-
-	// Rebind menus.
-	if err := s.q.DeleteRoleMenus(ctx, id); err != nil {
-		return err
-	}
-	if err := s.bindMenus(ctx, id, req.MenuIDs); err != nil {
 		return err
 	}
 
@@ -170,15 +183,15 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 		return err
 	}
 
-	if err := s.q.DeleteRoleMenus(ctx, id); err != nil {
+	if err := s.withTx(ctx, func(q Querier) error {
+		if err := q.DeleteRoleMenus(ctx, id); err != nil {
+			return err
+		}
+		return q.DeleteRole(ctx, id)
+	}); err != nil {
 		return err
 	}
 
-	if err := s.q.DeleteRole(ctx, id); err != nil {
-		return err
-	}
-
-	_, _ = s.e.RemoveFilteredPolicy(0, "role:"+r.Code)
 	_, _ = s.e.RemoveFilteredPolicy(0, "role:"+r.Code)
 	s.savePolicy()
 
@@ -224,10 +237,10 @@ func (s *Service) savePolicy() {
 	}
 }
 
-// bindMenus adds menu bindings for a role.
-func (s *Service) bindMenus(ctx context.Context, roleID int64, menuIDs []int64) error {
+// bindMenus adds menu bindings for a role using the given Querier (supports tx).
+func bindMenus(ctx context.Context, q Querier, roleID int64, menuIDs []int64) error {
 	for _, mid := range menuIDs {
-		if err := s.q.AddRoleMenu(ctx, db.AddRoleMenuParams{
+		if err := q.AddRoleMenu(ctx, db.AddRoleMenuParams{
 			RoleID: roleID,
 			MenuID: mid,
 		}); err != nil {

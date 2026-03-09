@@ -18,8 +18,8 @@ import (
 	"github.com/ethanwang/video-hub/pkg/response"
 )
 
-func newTestHandler(q Querier) *Handler {
-	svc := NewService(q)
+func newTestHandler(q *fakeQuerier) *Handler {
+	svc := newTestService(q)
 	return NewHandler(svc)
 }
 

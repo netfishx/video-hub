@@ -70,11 +70,20 @@ func (f *fakeQuerier) IncrCreatorPublishedCount(_ context.Context, _ int64) erro
 	return f.incrErr
 }
 
+func newTestService(q *fakeQuerier) *Service {
+	return &Service{
+		q: q,
+		withTx: func(_ context.Context, fn func(Querier) error) error {
+			return fn(q)
+		},
+	}
+}
+
 func TestReview_Approve(t *testing.T) {
 	q := &fakeQuerier{
 		video: db.Video{ID: 1, Status: 1, CreatorID: 10},
 	}
-	svc := NewService(q)
+	svc := newTestService(q)
 
 	err := svc.Review(context.Background(), 1, 99, Request{Action: "approve"})
 
@@ -91,7 +100,7 @@ func TestReview_Reject(t *testing.T) {
 	q := &fakeQuerier{
 		video: db.Video{ID: 1, Status: 1, CreatorID: 10},
 	}
-	svc := NewService(q)
+	svc := newTestService(q)
 
 	err := svc.Review(context.Background(), 1, 99, Request{Action: "reject", Reason: "low quality"})
 
@@ -108,7 +117,7 @@ func TestReview_RejectWithoutReason(t *testing.T) {
 	q := &fakeQuerier{
 		video: db.Video{ID: 1, Status: 1},
 	}
-	svc := NewService(q)
+	svc := newTestService(q)
 
 	err := svc.Review(context.Background(), 1, 99, Request{Action: "reject"})
 
@@ -119,7 +128,7 @@ func TestReview_AlreadyReviewed(t *testing.T) {
 	q := &fakeQuerier{
 		video: db.Video{ID: 1, Status: 2}, // already published
 	}
-	svc := NewService(q)
+	svc := newTestService(q)
 
 	err := svc.Review(context.Background(), 1, 99, Request{Action: "approve"})
 
@@ -128,7 +137,7 @@ func TestReview_AlreadyReviewed(t *testing.T) {
 
 func TestReview_InvalidAction(t *testing.T) {
 	q := &fakeQuerier{}
-	svc := NewService(q)
+	svc := newTestService(q)
 
 	err := svc.Review(context.Background(), 1, 99, Request{Action: "delete"})
 
@@ -139,7 +148,7 @@ func TestReview_VideoNotFound(t *testing.T) {
 	q := &fakeQuerier{
 		videoErr: fmt.Errorf("no rows in result set"),
 	}
-	svc := NewService(q)
+	svc := newTestService(q)
 
 	err := svc.Review(context.Background(), 999, 99, Request{Action: "approve"})
 
@@ -153,7 +162,7 @@ func TestListPending(t *testing.T) {
 		},
 		pendingCount: 1,
 	}
-	svc := NewService(q)
+	svc := newTestService(q)
 
 	rows, total, err := svc.ListPending(context.Background(), 0, 20)
 
@@ -170,7 +179,7 @@ func TestGetDetail(t *testing.T) {
 			{ID: 1, ReviewerName: "admin", Action: "reject", Reason: "bad", CreatedAt: pgtype.Timestamptz{Valid: true}},
 		},
 	}
-	svc := NewService(q)
+	svc := newTestService(q)
 
 	detail, err := svc.GetDetail(context.Background(), 1)
 
@@ -185,7 +194,7 @@ func TestGetDetail_VideoNotFound(t *testing.T) {
 	q := &fakeQuerier{
 		videoErr: fmt.Errorf("no rows"),
 	}
-	svc := NewService(q)
+	svc := newTestService(q)
 
 	_, err := svc.GetDetail(context.Background(), 999)
 

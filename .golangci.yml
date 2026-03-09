@@ -13,3 +13,8 @@ linters:
     - ineffassign
     - misspell
     - revive
+  settings:
+    revive:
+      rules:
+        - name: package-comments
+          disabled: true

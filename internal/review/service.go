@@ -3,6 +3,8 @@ package review
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/ethanwang/video-hub/internal/db"
 	"github.com/ethanwang/video-hub/pkg/errcode"
 )
@@ -21,12 +23,20 @@ type Querier interface {
 
 // Service handles review business logic.
 type Service struct {
-	q Querier
+	q      Querier
+	withTx func(ctx context.Context, fn func(Querier) error) error
 }
 
 // NewService creates a new review Service.
-func NewService(q Querier) *Service {
-	return &Service{q: q}
+func NewService(q Querier, pool *pgxpool.Pool) *Service {
+	return &Service{
+		q: q,
+		withTx: func(ctx context.Context, fn func(Querier) error) error {
+			return db.ExecTx(ctx, pool, func(q *db.Queries) error {
+				return fn(q)
+			})
+		},
+	}
 }
 
 // ListPending returns paginated pending-review videos.
@@ -100,7 +110,7 @@ func (s *Service) GetDetail(ctx context.Context, videoID int64) (*TaskDetail, er
 	return detail, nil
 }
 
-// Review approves or rejects a pending video.
+// Review approves or rejects a pending video inside a transaction.
 func (s *Service) Review(ctx context.Context, videoID, reviewerID int64, req Request) error {
 	if req.Action != "approve" && req.Action != "reject" {
 		return errcode.ErrBadRequest
@@ -109,6 +119,7 @@ func (s *Service) Review(ctx context.Context, videoID, reviewerID int64, req Req
 		return errcode.ErrBadRequest
 	}
 
+	// Validate before entering transaction.
 	video, err := s.q.GetVideoByID(ctx, videoID)
 	if err != nil {
 		return errcode.ErrVideoNotFound
@@ -124,25 +135,29 @@ func (s *Service) Review(ctx context.Context, videoID, reviewerID int64, req Req
 		newStatus = 4
 	}
 
-	if err := s.q.UpdateVideoStatus(ctx, db.UpdateVideoStatusParams{
-		ID:     videoID,
-		Status: newStatus,
-	}); err != nil {
-		return errcode.ErrInternal
-	}
+	return s.withTx(ctx, func(q Querier) error {
+		if err := q.UpdateVideoStatus(ctx, db.UpdateVideoStatusParams{
+			ID:     videoID,
+			Status: newStatus,
+		}); err != nil {
+			return errcode.ErrInternal
+		}
 
-	if _, err := s.q.CreateReviewRecord(ctx, db.CreateReviewRecordParams{
-		VideoID:    videoID,
-		ReviewerID: reviewerID,
-		Action:     req.Action,
-		Reason:     req.Reason,
-	}); err != nil {
-		return errcode.ErrInternal
-	}
+		if _, err := q.CreateReviewRecord(ctx, db.CreateReviewRecordParams{
+			VideoID:    videoID,
+			ReviewerID: reviewerID,
+			Action:     req.Action,
+			Reason:     req.Reason,
+		}); err != nil {
+			return errcode.ErrInternal
+		}
 
-	if req.Action == "approve" {
-		_ = s.q.IncrCreatorPublishedCount(ctx, video.CreatorID)
-	}
+		if req.Action == "approve" {
+			if err := q.IncrCreatorPublishedCount(ctx, video.CreatorID); err != nil {
+				return errcode.ErrInternal
+			}
+		}
 
-	return nil
+		return nil
+	})
 }

@@ -140,6 +140,16 @@ func (f *fakeQuerier) GetRolePermissions(_ context.Context, roleID int64) ([]str
 	return f.perms[roleID], nil
 }
 
+func newTestRoleService(q *fakeQuerier, e *casbin.Enforcer) *Service {
+	return &Service{
+		q: q,
+		withTx: func(_ context.Context, fn func(Querier) error) error {
+			return fn(q)
+		},
+		e: e,
+	}
+}
+
 func newTestEnforcer(t *testing.T) *casbin.Enforcer {
 	t.Helper()
 	m, err := model.NewModelFromString(casbinModelText)
@@ -155,7 +165,7 @@ func TestCreate_Success(t *testing.T) {
 	q.perms[101] = []string{"video:list:query", "video:detail:query"}
 
 	e := newTestEnforcer(t)
-	svc := NewService(q, e)
+	svc := newTestRoleService(q, e)
 
 	resp, err := svc.Create(context.Background(), CreateRoleRequest{
 		Name:    "Reviewer",
@@ -182,7 +192,7 @@ func TestCreate_DuplicateCode(t *testing.T) {
 	q.byCode["reviewer"] = db.SysRole{ID: 1, Code: "reviewer"}
 
 	e := newTestEnforcer(t)
-	svc := NewService(q, e)
+	svc := newTestRoleService(q, e)
 
 	_, err := svc.Create(context.Background(), CreateRoleRequest{
 		Name: "Reviewer",
@@ -206,7 +216,7 @@ func TestUpdate_SyncsCasbin(t *testing.T) {
 	// After update, perms will be different.
 	q.perms[1] = []string{"review:task:approve"}
 
-	svc := NewService(q, e)
+	svc := newTestRoleService(q, e)
 	err := svc.Update(context.Background(), 1, UpdateRoleRequest{
 		Name:    "Reviewer",
 		Code:    "reviewer",
@@ -235,7 +245,7 @@ func TestDelete_HasUsers(t *testing.T) {
 	q.users[1] = 3
 
 	e := newTestEnforcer(t)
-	svc := NewService(q, e)
+	svc := newTestRoleService(q, e)
 
 	err := svc.Delete(context.Background(), 1)
 
@@ -252,7 +262,7 @@ func TestDelete_Success(t *testing.T) {
 	e := newTestEnforcer(t)
 	_, _ = e.AddPolicy("role:reviewer", "video:list", "query")
 
-	svc := NewService(q, e)
+	svc := newTestRoleService(q, e)
 	err := svc.Delete(context.Background(), 1)
 
 	require.NoError(t, err)
@@ -272,7 +282,7 @@ func TestDelete_Success(t *testing.T) {
 func TestGetByID_NotFound(t *testing.T) {
 	q := newFakeQuerier()
 	e := newTestEnforcer(t)
-	svc := NewService(q, e)
+	svc := newTestRoleService(q, e)
 
 	_, err := svc.GetByID(context.Background(), 999)
 
@@ -286,7 +296,7 @@ func TestGetByID_Success(t *testing.T) {
 	q.menus[1] = []int64{10, 20}
 
 	e := newTestEnforcer(t)
-	svc := NewService(q, e)
+	svc := newTestRoleService(q, e)
 
 	resp, err := svc.GetByID(context.Background(), 1)
 
@@ -304,7 +314,7 @@ func TestList_Success(t *testing.T) {
 	q.menus[2] = []int64{20, 30}
 
 	e := newTestEnforcer(t)
-	svc := NewService(q, e)
+	svc := newTestRoleService(q, e)
 
 	roles, total, err := svc.List(context.Background())
 
